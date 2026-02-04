@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>D-Delivery Physics Tuner</title>
+    <style>
+        body {
+            background-color: #1a1a1a;
+            color: #00ffcc; /* Cyberpunk Cyan */
+            font-family: 'Courier New', monospace;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 20px;
+        }
+        h2 { text-transform: uppercase; letter-spacing: 2px; text-shadow: 0 0 10px #00ffcc; }
+        
+        .container {
+            position: relative;
+            border: 2px solid #00ffcc;
+            box-shadow: 0 0 20px rgba(0, 255, 204, 0.2);
+        }
+
+        canvas {
+            display: block;
+            background-color: #050505;
+        }
+
+        .controls {
+            margin-top: 20px;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+            width: 800px;
+            background: #222;
+            padding: 20px;
+            border: 1px solid #444;
+        }
+
+        .slider-group {
+            display: flex;
+            flex-direction: column;
+        }
+
+        label { font-weight: bold; margin-bottom: 5px; color: #fff; }
+        span { float: right; color: #ff0055; }
+        
+        input[type=range] {
+            width: 100%;
+            accent-color: #00ffcc;
+        }
+
+        .instructions {
+            margin-top: 10px;
+            color: #888;
+            font-size: 0.9em;
+        }
+    </style>
+</head>
+<body>
+
+    <h2>D-Delivery: Physics Tuner</h2>
+
+    <div class="container">
+        <canvas id="gameCanvas" width="800" height="500"></canvas>
+    </div>
+
+    <div class="controls">
+        <div class="slider-group">
+            <label>Acceleration: <span id="val-acc">15</span></label>
+            <input type="range" id="acc" min="5" max="50" value="15">
+        </div>
+        <div class="slider-group">
+            <label>Steering Speed: <span id="val-steer">180</span></label>
+            <input type="range" id="steer" min="50" max="300" value="180">
+        </div>
+        <div class="slider-group">
+            <label>Drift Factor: <span id="val-drift">0.95</span></label>
+            <input type="range" id="drift" min="0.80" max="0.99" step="0.01" value="0.95">
+        </div>
+        <div class="slider-group">
+            <label>Drag (Air Resistance): <span id="val-drag">0.98</span></label>
+            <input type="range" id="drag" min="0.90" max="0.99" step="0.01" value="0.98">
+        </div>
+    </div>
+    
+    <div class="instructions">Use <b>WASD</b> or <b>Arrow Keys</b> to drive. Watch the arrows: Green = Facing, Yellow = Momentum.</div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        // --- GAME STATE ---
+        const bike = {
+            x: 400,
+            y: 250,
+            angle: 0, // In radians
+            vx: 0,
+            vy: 0,
+            speed: 0
+        };
+
+        const inputs = { up: false, down: false, left: false, right: false };
+        const trail = []; // Stores previous positions
+
+        // --- CONFIG (Linked to Sliders) ---
+        let CFG = {
+            acc: 15,
+            steer: 180,
+            drift: 0.95,
+            drag: 0.98
+        };
+
+        // --- INPUT HANDLING ---
+        window.addEventListener('keydown', (e) => {
+            if(e.key === 'w' || e.key === 'ArrowUp') inputs.up = true;
+            if(e.key === 's' || e.key === 'ArrowDown') inputs.down = true;
+            if(e.key === 'a' || e.key === 'ArrowLeft') inputs.left = true;
+            if(e.key === 'd' || e.key === 'ArrowRight') inputs.right = true;
+        });
+        window.addEventListener('keyup', (e) => {
+            if(e.key === 'w' || e.key === 'ArrowUp') inputs.up = false;
+            if(e.key === 's' || e.key === 'ArrowDown') inputs.down = false;
+            if(e.key === 'a' || e.key === 'ArrowLeft') inputs.left = false;
+            if(e.key === 'd' || e.key === 'ArrowRight') inputs.right = false;
+        });
+
+        // Update Sliders
+        document.querySelectorAll('input').forEach(input => {
+            input.addEventListener('input', (e) => {
+                CFG[e.target.id] = parseFloat(e.target.value);
+                document.getElementById('val-' + e.target.id).innerText = e.target.value;
+            });
+        });
+
+        // --- MATH HELPERS ---
+        // Project vector 'v' onto vector 'n' (normalized)
+        function project(vx, vy, nx, ny) {
+            const dot = vx * nx + vy * ny;
+            return { x: nx * dot, y: ny * dot };
+        }
+
+        // --- MAIN LOOP ---
+        function update(dt) {
+            // 1. Steering
+            if (inputs.left) bike.angle -= (CFG.steer * Math.PI / 180) * dt;
+            if (inputs.right) bike.angle += (CFG.steer * Math.PI / 180) * dt;
+
+            // Calculate Forward Direction Vector
+            const fwdX = Math.sin(bike.angle);
+            const fwdY = -Math.cos(bike.angle); // Y is inverted in Canvas
+            const rightX = Math.cos(bike.angle); // Right vector
+            const rightY = Math.sin(bike.angle);
+
+            // 2. Acceleration (Add force to velocity)
+            if (inputs.up) {
+                bike.vx += fwdX * CFG.acc * dt;
+                bike.vy += fwdY * CFG.acc * dt;
+            }
+            if (inputs.down) { // Brakes/Reverse
+                bike.vx -= fwdX * (CFG.acc * 0.5) * dt;
+                bike.vy -= fwdY * (CFG.acc * 0.5) * dt;
+            }
+
+            // 3. THE DRIFT LOGIC (This is the Magic Part)
+            // Separate current velocity into Forward and Right components
+            const velForward = project(bike.vx, bike.vy, fwdX, fwdY);
+            const velRight = project(bike.vx, bike.vy, rightX, rightY);
+
+            // Apply drift factor ONLY to the Right (Sideways) component
+            // If drift is 1.0, we keep all sideways speed (Ice)
+            // If drift is 0.0, we kill all sideways speed (Rails)
+            bike.vx = velForward.x + (velRight.x * CFG.drift);
+            bike.vy = velForward.y + (velRight.y * CFG.drift);
+
+            // 4. Drag (Air Resistance) - slowly stop the bike
+            bike.vx *= CFG.drag;
+            bike.vy *= CFG.drag;
+
+            // 5. Apply Position
+            bike.x += bike.vx;
+            bike.y += bike.vy;
+
+            // 6. Wrap around screen (for endless testing)
+            if (bike.x > canvas.width) bike.x = 0;
+            if (bike.x < 0) bike.x = canvas.width;
+            if (bike.y > canvas.height) bike.y = 0;
+            if (bike.y < 0) bike.y = canvas.height;
+
+            // Trail Logic
+            trail.push({x: bike.x, y: bike.y, age: 1.0});
+            if (trail.length > 50) trail.shift();
+        }
+
+        function draw() {
+            // Clear Screen
+            ctx.fillStyle = '#050505';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            // Draw Grid
+            ctx.strokeStyle = '#111';
+            ctx.lineWidth = 1;
+            const gridSize = 40;
+            ctx.beginPath();
+            for (let x = 0; x < canvas.width; x += gridSize) { ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); }
+            for (let y = 0; y < canvas.height; y += gridSize) { ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); }
+            ctx.stroke();
+
+            // Draw Trail
+            ctx.lineWidth = 4;
+            for (let i = 0; i < trail.length - 1; i++) {
+                ctx.beginPath();
+                const alpha = i / trail.length;
+                ctx.strokeStyle = `rgba(0, 255, 204, ${alpha})`;
+                ctx.moveTo(trail[i].x, trail[i].y);
+                ctx.lineTo(trail[i+1].x, trail[i+1].y);
+                ctx.stroke();
+            }
+
+            // Save context for rotation
+            ctx.save();
+            ctx.translate(bike.x, bike.y);
+            
+            // Draw Vectors (Before rotating context)
+            // Yellow Arrow (Velocity/Momentum)
+            ctx.beginPath();
+            ctx.strokeStyle = '#FFFF00'; // Yellow
+            ctx.lineWidth = 2;
+            ctx.moveTo(0, 0);
+            ctx.lineTo(bike.vx * 10, bike.vy * 10); // Scale up for visibility
+            ctx.stroke();
+
+            // Rotate Bike
+            ctx.rotate(bike.angle);
+
+            // Draw Bike Body
+            ctx.fillStyle = '#00ffcc';
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = '#00ffcc';
+            ctx.fillRect(-10, -20, 20, 40); // 20x40 pixel bike
+
+            // Green Arrow (Facing Direction)
+            ctx.beginPath();
+            ctx.strokeStyle = '#00FF00'; // Green
+            ctx.lineWidth = 2;
+            ctx.moveTo(0, 0);
+            ctx.lineTo(0, -50); // Up is negative Y in Canvas
+            ctx.stroke();
+
+            ctx.restore();
+        }
+
+        // Animation Loop
+        let lastTime = 0;
+        function loop(timestamp) {
+            const dt = (timestamp - lastTime) / 1000;
+            lastTime = timestamp;
+
+            update(0.016); // Fixed step for consistency
+            draw();
+            requestAnimationFrame(loop);
+        }
+        requestAnimationFrame(loop);
+
+    </script>
+</body>
+</html>
